@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Space Survival 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050510; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; cursor: crosshair; }
+        canvas { display: block; }
+        #ui {
+            position: absolute; top: 20px; left: 20px; color: white;
+            pointer-events: none; text-shadow: 0 0 5px #000;
+        }
+        h1 { margin: 0 0 5px 0; color: #00ffff; font-style: italic; letter-spacing: 2px; }
+        .hud-text { font-size: 1.2rem; margin: 5px 0; font-weight: bold; }
+        #score { color: #facc15; }
+        #health { color: #ef4444; }
+        
+        #game-over {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            color: white; text-align: center; background: rgba(0,0,0,0.8);
+            padding: 40px; border: 2px solid #ef4444; border-radius: 10px;
+            display: none; box-shadow: 0 0 20px #ef4444;
+        }
+        #game-over h2 { color: #ef4444; font-size: 3rem; margin: 0 0 10px 0; }
+        #restart-btn {
+            background: #00ffff; border: none; padding: 10px 20px; font-size: 1.2rem;
+            cursor: pointer; font-weight: bold; margin-top: 20px; border-radius: 5px;
+            pointer-events: auto;
+        }
+        #restart-btn:hover { background: #fff; box-shadow: 0 0 10px #00ffff; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">
+        <h1>STAR DRIFTER</h1>
+        <div class="hud-text">MOUSE : Steer Ship</div>
+        <div class="hud-text">CLICK : Fire Lasers</div>
+        <hr style="border-color: #333;">
+        <div class="hud-text" id="score">SCORE: 0</div>
+        <div class="hud-text" id="health">HULL INTEGRITY: 100%</div>
+    </div>
+
+    <div id="game-over">
+        <h2>HULL BREACH</h2>
+        <p class="hud-text" id="final-score">Final Score: 0</p>
+        <button id="restart-btn" onclick="location.reload()">FLY AGAIN</button>
+    </div>
+
+    <script>
+        // --- 1. SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050510, 0.005); // Deep space fog
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 5, 20);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0x222244);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 20);
+        scene.add(dirLight);
+
+        // --- 2. THE PLAYER SHIP ---
+        const shipGroup = new THREE.Group();
+        
+        // Main body
+        const hullMat = new THREE.MeshPhongMaterial({ color: 0xdddddd, shininess: 100 });
+        const hull = new THREE.Mesh(new THREE.ConeGeometry(1, 4, 8), hullMat);
+        hull.rotation.x = -Math.PI / 2;
+        
+        // Wings
+        const wingGeo = new THREE.BoxGeometry(5, 0.2, 2);
+        const wings = new THREE.Mesh(wingGeo, new THREE.MeshPhongMaterial({ color: 0x444444 }));
+        wings.position.set(0, -0.2, 1);
+        
+        // Engine Glow
+        const engineMat = new THREE.MeshBasicMaterial({ color: 0x00ffff }); // Neon cyan
+        const engine = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.8, 0.5, 8), engineMat);
+        engine.rotation.x = Math.PI / 2;
+        engine.position.set(0, 0, 2);
+
+        shipGroup.add(hull, wings, engine);
+        scene.add(shipGroup);
+
+        // --- 3. STARFIELD (Background Particles) ---
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 1000;
+        const starPos = new Float32Array(starCount * 3);
+        for(let i=0; i<starCount*3; i++) {
+            starPos[i] = (Math.random() - 0.5) * 200;
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+        const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.2 });
+        const stars = new THREE.Points(starGeo, starMat);
+        scene.add(stars);
+
+        // --- 4. GAME ENTITIES ---
+        const asteroids = [];
+        const lasers = [];
+        let score = 0;
+        let health = 100;
+        let isGameOver = false;
+
+        // Asteroid Material (Low Poly rock)
+        const rockMat = new THREE.MeshLambertMaterial({ color: 0x666666, flatShading: true });
+
+        function spawnAsteroid() {
+            if (isGameOver) return;
+            let radius = 1 + Math.random() * 3;
+            const rockGeo = new THREE.IcosahedronGeometry(radius, 0); // Detail 0 = low poly
+            
+            // Randomize vertices slightly to make it look jagged
+            const posAttr = rockGeo.attributes.position;
+            for(let i=0; i<posAttr.count; i++) {
+                posAttr.setXYZ(i, 
+                    posAttr.getX(i) + (Math.random()-0.5)*0.5,
+                    posAttr.getY(i) + (Math.random()-0.5)*0.5,
+                    posAttr.getZ(i) + (Math.random()-0.5)*0.5
+                );
+            }
+
+            const rock = new THREE.Mesh(rockGeo, rockMat);
+            // Spawn far away in front of the camera
+            rock.position.set((Math.random() - 0.5) * 50, (Math.random() - 0.5) * 30, -150);
+            
+            rock.userData = {
+                radius: radius,
+                rotX: (Math.random() - 0.5) * 0.05,
+                rotY: (Math.random() - 0.5) * 0.05,
+                speed: 0.5 + Math.random() * 1.5 + (score * 0.005) // Gets faster as score goes up
+            };
+            
+            scene.add(rock);
+            asteroids.push(rock);
+            
+            // Spawn next rock faster as the game progresses
+            let spawnDelay = Math.max(200, 1000 - (score * 5));
+            setTimeout(spawnAsteroid, spawnDelay);
+        }
+
+        // Start spawning
+        setTimeout(spawnAsteroid, 1000);
+
+        // --- 5. INPUT (Mouse Control & Shooting) ---
+        const mouse = new THREE.Vector2();
+        const targetPos = new THREE.Vector3();
+
+        window.addEventListener('mousemove', (e) => {
+            // Map mouse to -1 to 1 range
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        });
+
+        const laserMat = new THREE.MeshBasicMaterial({ color: 0xff0055 }); // Neon Pink
+        const laserGeo = new THREE.CylinderGeometry(0.1, 0.1, 2, 8);
+        laserGeo.rotateX(Math.PI / 2); // Point forward
+
+        window.addEventListener('mousedown', () => {
+            if (isGameOver) return;
+            // Create two lasers from the wings
+            for(let i of [-1, 1]) {
+                const laser = new THREE.Mesh(laserGeo, laserMat);
+                laser.position.copy(shipGroup.position);
+                laser.position.x += i * 2.2; // Offset to wings
+                scene.add(laser);
+                lasers.push(laser);
+            }
+        });
+
+        // --- 6. GAME LOOP ---
+        function updateUI() {
+            document.getElementById('score').innerText = `SCORE: ${score}`;
+            document.getElementById('health').innerText = `HULL INTEGRITY: ${Math.max(0, health)}%`;
+        }
+
+        function triggerGameOver() {
+            isGameOver = true;
+            document.getElementById('game-over').style.display = 'block';
+            document.getElementById('final-score').innerText = `Final Score: ${score}`;
+            shipGroup.visible = false; // Hide ship
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (!isGameOver) {
+                // Smoothly move ship towards mouse position
+                targetPos.set(mouse.x * 25, mouse.y * 15, 0);
+                shipGroup.position.lerp(targetPos, 0.1);
+                
+                // Bank the ship when turning
+                shipGroup.rotation.z = (shipGroup.position.x - targetPos.x) * 0.05;
+                shipGroup.rotation.x = (shipGroup.position.y - targetPos.y) * 0.05;
+
+                // Move Stars (Warp speed effect)
+                const positions = stars.geometry.attributes.position.array;
+                for(let i=2; i<starCount*3; i+=3) {
+                    positions[i] += 0.5 + (score * 0.001); // Speed up slightly over time
+                    if (positions[i] > 50) positions[i] = -200; // Reset star back
+                }
+                stars.geometry.attributes.position.needsUpdate = true;
+            }
+
+            // Move Lasers
+            for (let i = lasers.length - 1; i >= 0; i--) {
+                let l = lasers[i];
+                l.position.z -= 3; // Move fast forward
+                
+                // Cleanup far lasers
+                if (l.position.z < -200) {
+                    scene.remove(l);
+                    lasers.splice(i, 1);
+                }
+            }
+
+            // Move Asteroids and check collisions
+            for (let i = asteroids.length - 1; i >= 0; i--) {
+                let a = asteroids[i];
+                a.position.z += a.userData.speed;
+                a.rotation.x += a.userData.rotX;
+                a.rotation.y += a.userData.rotY;
+
+                // 1. Collision: Asteroid vs Ship
+                if (!isGameOver && a.position.distanceTo(shipGroup.position) < a.userData.radius + 1.5) {
+                    health -= 25; // Take damage
+                    scene.remove(a);
+                    asteroids.splice(i, 1);
+                    
+                    // Flash screen red
+                    scene.background = new THREE.Color(0x550000);
+                    setTimeout(() => scene.background = new THREE.Color(0x050510), 100);
+                    
+                    updateUI();
+                    if (health <= 0) triggerGameOver();
+                    continue; // Asteroid is destroyed, skip to next
+                }
+
+                // 2. Collision: Asteroid vs Lasers
+                let asteroidDestroyed = false;
+                for (let j = lasers.length - 1; j >= 0; j--) {
+                    let l = lasers[j];
+                    if (a.position.distanceTo(l.position) < a.userData.radius + 0.5) {
+                        // Boom!
+                        score += Math.floor(a.userData.radius * 10);
+                        updateUI();
+                        
+                        scene.remove(a);
+                        scene.remove(l);
+                        asteroids.splice(i, 1);
+                        lasers.splice(j, 1);
+                        asteroidDestroyed = true;
+                        break; 
+                    }
+                }
+                if (asteroidDestroyed) continue;
+
+                // Cleanup rocks that passed the camera
+                if (a.position.z > 30) {
+                    scene.remove(a);
+                    asteroids.splice(i, 1);
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle window resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
